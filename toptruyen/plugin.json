@@ -2,9 +2,9 @@
   "metadata": {
     "name": "TopTruyen",
     "author": "Khoi3004",
-    "version": 6,
+    "version": 7,
     "source": "https://www.toptruyenzone15.com",
-    "description": "Đọc truyện tranh online trên TopTruyen (hỗ trợ đổi domain & tự động đăng nhập)",
+    "description": "Đọc truyện tranh online trên TopTruyen (tự cập nhật domain & tự động đăng nhập)",
     "locale": "vi",
     "regexp": "(https?://)?(www\\.)?toptruyen[a-z0-9.-]*/truyen-tranh/[^/]+/\\d+/?",
     "type": "comic",
@@ -23,6 +23,19 @@
     "DOMAIN": {
       "title": "Domain (đổi tại đây khi web đổi tên miền)",
       "default": "https://www.toptruyenzone15.com",
+      "mode": "input",
+      "format": "text"
+    },
+    "AUTO_DOMAIN": {
+      "title": "Tự động cập nhật tên miền mới",
+      "subtitle": "Tự bắt redirect hoặc dò domain mới khi domain cũ lỗi hoặc định kỳ 12h",
+      "default": "true",
+      "mode": "toggle"
+    },
+    "DOMAIN_HUB": {
+      "title": "Trang nguồn lấy tên miền (tùy chọn)",
+      "subtitle": "Để trống để tự bắt redirect & dò toptruyenzone mới nhất",
+      "default": "",
       "mode": "input",
       "format": "text"
     },
@@ -48,6 +61,11 @@
     "delay": 300
   },
   "actions": {
+    "sync_domain": {
+      "name": "Kiểm tra & Cập nhật tên miền mới",
+      "description": "Tự bắt redirect hoặc dò domain TopTruyen đang hoạt động và lưu lại",
+      "script": "sync_domain.js"
+    },
     "login": {
       "name": "Đăng nhập / Kiểm tra tài khoản",
       "description": "Đăng nhập ngay bằng Email & Mật khẩu đã nhập ở cài đặt",

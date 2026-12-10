@@ -1,15 +1,75 @@
-var BASE_URL = "https://www.toptruyenzone15.com";
+var DEFAULT_DOMAIN = "https://www.toptruyenzone15.com";
+var BASE_URL = DEFAULT_DOMAIN;
+var USER_CUSTOM_DOMAIN = false;
+var IS_AUTO_DOMAIN = true;
+var HUB_URL = "";
+
+var LS_DOMAIN_KEY = "toptruyen_live_domain";
+var LS_TS_KEY = "toptruyen_domain_ts";
+var DOMAIN_TTL_MS = 12 * 3600 * 1000;
+
+function trimText(str) {
+    if (str === null || str === undefined) return "";
+    return String(str).replace(/^\s+|\s+$/g, "");
+}
+
+function cleanOrigin(url) {
+    var s = trimText(url).replace(/\/+$/, "");
+    if (!s) return "";
+    if (s.indexOf("http://") !== 0 && s.indexOf("https://") !== 0) {
+        s = "https://" + s;
+    }
+    var m = s.match(/^(https?:\/\/[^\/?#]+)/i);
+    return m ? m[1].toLowerCase() : "";
+}
+
 try {
     if (typeof DOMAIN !== "undefined" && DOMAIN) {
-        var domVal = String(DOMAIN).replace(/^\s+|\s+$/g, "").replace(/\/+$/, "");
+        var domVal = cleanOrigin(DOMAIN);
         if (domVal) {
-            if (domVal.indexOf("http://") !== 0 && domVal.indexOf("https://") !== 0) {
-                domVal = "https://" + domVal;
-            }
             BASE_URL = domVal;
+            USER_CUSTOM_DOMAIN = (domVal !== cleanOrigin(DEFAULT_DOMAIN));
         }
     }
 } catch (e) {}
+
+try {
+    if (typeof AUTO_DOMAIN !== "undefined" && AUTO_DOMAIN !== null && AUTO_DOMAIN !== "") {
+        IS_AUTO_DOMAIN = String(AUTO_DOMAIN) === "true";
+    }
+} catch (e) {}
+
+try {
+    if (typeof DOMAIN_HUB !== "undefined" && DOMAIN_HUB) {
+        var customHub = cleanOrigin(DOMAIN_HUB);
+        if (customHub) {
+            HUB_URL = customHub;
+        }
+    }
+} catch (e) {}
+
+function readLS(key) {
+    try {
+        if (typeof localStorage === "undefined") return "";
+        return trimText(localStorage.getItem(key));
+    } catch (e) {
+        return "";
+    }
+}
+
+function writeLS(key, val) {
+    try {
+        if (typeof localStorage === "undefined") return;
+        localStorage.setItem(key, String(val));
+    } catch (e) {}
+}
+
+if (IS_AUTO_DOMAIN && !USER_CUSTOM_DOMAIN) {
+    var savedDom = cleanOrigin(readLS(LS_DOMAIN_KEY));
+    if (savedDom) {
+        BASE_URL = savedDom;
+    }
+}
 
 var USER_EMAIL = "";
 try {
@@ -35,9 +95,177 @@ try {
 var LOGIN_CACHE_KEY = "toptruyen_login_sig";
 var LOGIN_CACHE_TTL_MS = 6 * 3600 * 1000;
 
-function trimText(str) {
-    if (str === null || str === undefined) return "";
-    return String(str).replace(/^\s+|\s+$/g, "");
+function isDomainTtlExpired() {
+    var ts = parseInt(readLS(LS_TS_KEY) || "0", 10) || 0;
+    if (!ts) return true;
+    return (new Date().getTime() - ts) >= DOMAIN_TTL_MS;
+}
+
+function isTopTruyenHtml(html) {
+    if (!html || html.length < 500) return false;
+    var hasMarker = html.indexOf("item-manga") !== -1 ||
+        html.indexOf("title-manga") !== -1 ||
+        html.indexOf("list-chapter-dt") !== -1 ||
+        html.indexOf("/truyen-tranh/") !== -1 ||
+        html.indexOf("/tim-truyen") !== -1;
+    if (!hasMarker) return false;
+    return html.toLowerCase().indexOf("toptruyen") !== -1 || html.indexOf("item-manga") !== -1;
+}
+
+function probeTopTruyenOrigin(origin) {
+    var target = cleanOrigin(origin);
+    if (!target) return { ok: false, origin: "" };
+    var res = null;
+    try {
+        res = fetch(target + "/", {
+            headers: getHeaders(target + "/"),
+            timeout: 10000
+        });
+    } catch (e) {
+        res = null;
+    }
+    if (!res || !res.ok) return { ok: false, origin: "" };
+    var html = "";
+    try {
+        html = res.text() || "";
+    } catch (e) {
+        html = "";
+    }
+    if (!isTopTruyenHtml(html)) return { ok: false, origin: "" };
+    var finalOrigin = cleanOrigin(res.url || target) || target;
+    return { ok: true, origin: finalOrigin };
+}
+
+function extractOriginFromHub(hubUrl) {
+    if (!hubUrl) return "";
+    var res = null;
+    try {
+        res = fetch(hubUrl + "/", {
+            headers: getHeaders(hubUrl + "/"),
+            timeout: 12000
+        });
+    } catch (e) {
+        res = null;
+    }
+    if (!res || !res.ok) return "";
+    var finalOrig = cleanOrigin(res.url || "");
+    if (finalOrig && finalOrig !== cleanOrigin(hubUrl) && finalOrig.indexOf("toptruyen") !== -1) {
+        return finalOrig;
+    }
+    var html = "";
+    try {
+        html = res.text() || "";
+    } catch (e) {
+        html = "";
+    }
+    if (!html) return "";
+    try {
+        var doc = Html.parse(html);
+        var linkEl = doc.select("a[href*=toptruyen]").first();
+        if (linkEl) {
+            var c1 = cleanOrigin(linkEl.attr("href"));
+            if (c1) return c1;
+        }
+        var ogEl = doc.select("meta[property=\"og:url\"]").first();
+        if (ogEl) {
+            var c2 = cleanOrigin(ogEl.attr("content"));
+            if (c2 && c2.indexOf("toptruyen") !== -1) return c2;
+        }
+    } catch (e) {}
+    var m = html.match(/https?:\/\/(?:www\.)?toptruyen[a-z0-9.-]+/i);
+    return m ? cleanOrigin(m[0]) : "";
+}
+
+function buildTopTruyenCandidates() {
+    var candidates = [];
+    var seen = {};
+    function addCand(orig) {
+        var c = cleanOrigin(orig);
+        if (!c || seen[c]) return;
+        seen[c] = true;
+        candidates.push(c);
+    }
+
+    var zoneMatch = (BASE_URL + " " + DEFAULT_DOMAIN).match(/toptruyenzone(\d+)/i);
+    var baseNum = zoneMatch ? parseInt(zoneMatch[1], 10) : 15;
+    if (isNaN(baseNum) || baseNum < 1) baseNum = 15;
+
+    var i;
+    for (i = 1; i <= 6; i++) {
+        addCand("https://www.toptruyenzone" + (baseNum + i) + ".com");
+    }
+    if (baseNum > 1) {
+        addCand("https://www.toptruyenzone" + (baseNum - 1) + ".com");
+    }
+    addCand("https://www.toptruyen.net");
+    addCand("https://toptruyen.net");
+    return candidates;
+}
+
+function resolveTopTruyenDomain(force) {
+    if (!force && !isDomainTtlExpired()) {
+        return { ok: true, cached: true, baseUrl: BASE_URL, changed: false, message: "Domain: " + BASE_URL };
+    }
+
+    var prevBase = BASE_URL;
+    var resolved = "";
+    var tried = {};
+
+    function tryOrigin(orig) {
+        var c = cleanOrigin(orig);
+        if (!c || tried[c]) return "";
+        tried[c] = true;
+        var p = probeTopTruyenOrigin(c);
+        return p.ok ? p.origin : "";
+    }
+
+    if (HUB_URL) {
+        var hubOrigin = extractOriginFromHub(HUB_URL);
+        if (hubOrigin) {
+            resolved = tryOrigin(hubOrigin);
+        }
+    }
+
+    if (!resolved) {
+        resolved = tryOrigin(BASE_URL);
+    }
+    if (!resolved && cleanOrigin(DEFAULT_DOMAIN) !== cleanOrigin(BASE_URL)) {
+        resolved = tryOrigin(DEFAULT_DOMAIN);
+    }
+    if (!resolved) {
+        var candidates = buildTopTruyenCandidates();
+        for (var i = 0; i < candidates.length; i++) {
+            resolved = tryOrigin(candidates[i]);
+            if (resolved) break;
+        }
+    }
+
+    if (!resolved) {
+        return {
+            ok: false,
+            baseUrl: BASE_URL,
+            changed: false,
+            message: "Không tìm thấy domain TopTruyen đang hoạt động (đã kiểm tra " + BASE_URL + " và các domain dự phòng)"
+        };
+    }
+
+    if (!USER_CUSTOM_DOMAIN) {
+        BASE_URL = resolved;
+        writeLS(LS_DOMAIN_KEY, BASE_URL);
+    }
+    writeLS(LS_TS_KEY, String(new Date().getTime()));
+
+    var changed = (BASE_URL !== prevBase);
+    if (changed) {
+        clearLoginCache();
+    }
+
+    return {
+        ok: true,
+        baseUrl: BASE_URL,
+        changed: changed,
+        message: "Domain: " + BASE_URL + (changed ? " (đã cập nhật mới)" : " (đang hoạt động)")
+    };
 }
 
 function normalizeUrl(url) {
@@ -343,17 +571,52 @@ function ensureLogin(force) {
 }
 
 function fetchDoc(url, requireAuth) {
+    if (IS_AUTO_DOMAIN && isDomainTtlExpired()) {
+        resolveTopTruyenDomain(false);
+    }
+
     if (requireAuth && IS_AUTO_LOGIN && USER_EMAIL && USER_PASSWORD) {
         ensureLogin(false);
     }
 
     var targetUrl = normalizeUrl(url);
-    var res = fetch(targetUrl, {
-        headers: getHeaders(BASE_URL + "/"),
-        timeout: 30000
-    });
+    var res = null;
+    try {
+        res = fetch(targetUrl, {
+            headers: getHeaders(BASE_URL + "/"),
+            timeout: 30000
+        });
+    } catch (e) {
+        res = null;
+    }
+
+    if ((!res || !res.ok) && IS_AUTO_DOMAIN) {
+        var domRes = resolveTopTruyenDomain(true);
+        if (domRes.ok) {
+            targetUrl = normalizeUrl(url);
+            try {
+                res = fetch(targetUrl, {
+                    headers: getHeaders(BASE_URL + "/"),
+                    timeout: 30000
+                });
+            } catch (e) {
+                res = null;
+            }
+        }
+    }
+
     if (!res || !res.ok) {
         return { ok: false, error: "HTTP " + (res ? res.status : 0) };
+    }
+
+    if (IS_AUTO_DOMAIN && !USER_CUSTOM_DOMAIN && res.url && res.url.indexOf("/login") === -1) {
+        var liveOrigin = cleanOrigin(res.url);
+        if (liveOrigin && liveOrigin !== BASE_URL && liveOrigin.indexOf("toptruyen") !== -1) {
+            BASE_URL = liveOrigin;
+            writeLS(LS_DOMAIN_KEY, BASE_URL);
+            writeLS(LS_TS_KEY, String(new Date().getTime()));
+            clearLoginCache();
+        }
     }
 
     if (res.url && res.url.indexOf("/login") !== -1) {

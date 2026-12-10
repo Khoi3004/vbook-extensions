@@ -2,9 +2,9 @@
   "metadata": {
     "name": "La Cà Truyện",
     "author": "Khoi3004",
-    "version": 2,
-    "source": "https://lacatruyen.email",
-    "description": "Đọc truyện chữ online trên La Cà Truyện (lacatruyen.email)",
+    "version": 3,
+    "source": "https://lacatruyen.space",
+    "description": "Đọc truyện chữ online trên La Cà Truyện (hỗ trợ tự cập nhật tên miền)",
     "locale": "vi",
     "regexp": "(https?://)?(www\\.)?lacatruyen\\.[a-z0-9.-]+/story/[^/]+/?",
     "type": "novel",
@@ -23,7 +23,20 @@
   "config": {
     "DOMAIN": {
       "title": "Domain (đổi tại đây khi web đổi tên miền)",
-      "default": "https://lacatruyen.email",
+      "default": "https://lacatruyen.space",
+      "mode": "input",
+      "format": "text"
+    },
+    "AUTO_DOMAIN": {
+      "title": "Tự động cập nhật tên miền mới",
+      "subtitle": "Tự bắt redirect hoặc dò đuôi miền mới khi domain cũ lỗi hoặc định kỳ 12h",
+      "default": "true",
+      "mode": "toggle"
+    },
+    "DOMAIN_HUB": {
+      "title": "Trang nguồn lấy tên miền (tùy chọn)",
+      "subtitle": "Để trống để tự bắt redirect & dò đuôi miền lacatruyen",
+      "default": "",
       "mode": "input",
       "format": "text"
     },
@@ -35,5 +48,12 @@
     },
     "thread_num": 2,
     "delay": 300
+  },
+  "actions": {
+    "sync_domain": {
+      "name": "Kiểm tra & Cập nhật tên miền mới",
+      "description": "Tự bắt redirect hoặc dò domain La Cà Truyện đang hoạt động và lưu lại",
+      "script": "sync_domain.js"
+    }
   }
 }

@@ -1,15 +1,75 @@
-var BASE_URL = "https://lacatruyen.email";
+var DEFAULT_DOMAIN = "https://lacatruyen.space";
+var BASE_URL = DEFAULT_DOMAIN;
+var USER_CUSTOM_DOMAIN = false;
+var IS_AUTO_DOMAIN = true;
+var HUB_URL = "";
+
+var LS_DOMAIN_KEY = "lacatruyen_live_domain";
+var LS_TS_KEY = "lacatruyen_domain_ts";
+var DOMAIN_TTL_MS = 12 * 3600 * 1000;
+
+function trimText(str) {
+    if (str === null || str === undefined) return "";
+    return String(str).replace(/^\s+|\s+$/g, "");
+}
+
+function cleanOrigin(url) {
+    var s = trimText(url).replace(/\/+$/, "");
+    if (!s) return "";
+    if (s.indexOf("http://") !== 0 && s.indexOf("https://") !== 0) {
+        s = "https://" + s;
+    }
+    var m = s.match(/^(https?:\/\/[^\/?#]+)/i);
+    return m ? m[1].toLowerCase() : "";
+}
+
 try {
     if (typeof DOMAIN !== "undefined" && DOMAIN) {
-        var domVal = String(DOMAIN).replace(/^\s+|\s+$/g, "").replace(/\/+$/, "");
+        var domVal = cleanOrigin(DOMAIN);
         if (domVal) {
-            if (domVal.indexOf("http://") !== 0 && domVal.indexOf("https://") !== 0) {
-                domVal = "https://" + domVal;
-            }
             BASE_URL = domVal;
+            USER_CUSTOM_DOMAIN = (domVal !== cleanOrigin(DEFAULT_DOMAIN));
         }
     }
 } catch (e) {}
+
+try {
+    if (typeof AUTO_DOMAIN !== "undefined" && AUTO_DOMAIN !== null && AUTO_DOMAIN !== "") {
+        IS_AUTO_DOMAIN = String(AUTO_DOMAIN) === "true";
+    }
+} catch (e) {}
+
+try {
+    if (typeof DOMAIN_HUB !== "undefined" && DOMAIN_HUB) {
+        var customHub = cleanOrigin(DOMAIN_HUB);
+        if (customHub) {
+            HUB_URL = customHub;
+        }
+    }
+} catch (e) {}
+
+function readLS(key) {
+    try {
+        if (typeof localStorage === "undefined") return "";
+        return trimText(localStorage.getItem(key));
+    } catch (e) {
+        return "";
+    }
+}
+
+function writeLS(key, val) {
+    try {
+        if (typeof localStorage === "undefined") return;
+        localStorage.setItem(key, String(val));
+    } catch (e) {}
+}
+
+if (IS_AUTO_DOMAIN && !USER_CUSTOM_DOMAIN) {
+    var savedDom = cleanOrigin(readLS(LS_DOMAIN_KEY));
+    if (savedDom) {
+        BASE_URL = savedDom;
+    }
+}
 
 var USER_TOKEN = "";
 try {
@@ -22,9 +82,156 @@ var IMAGE_BASE = "https://cms.metruyen.com/storage/uploads";
 var RAW_MAIN_KEY = "T5Hr41U5jKTTrtUOXdYZnyx3wjZEKUoxv16Clwwu4D5zIbd0-q9sdfh";
 var MAIN_KEY_CACHE = "";
 
-function trimText(str) {
-    if (str === null || str === undefined) return "";
-    return String(str).replace(/^\s+|\s+$/g, "");
+function isDomainTtlExpired() {
+    var ts = parseInt(readLS(LS_TS_KEY) || "0", 10) || 0;
+    if (!ts) return true;
+    return (new Date().getTime() - ts) >= DOMAIN_TTL_MS;
+}
+
+function isLaCaHtml(html) {
+    if (!html || html.indexOf("__NEXT_DATA__") === -1) return false;
+    var lower = html.toLowerCase();
+    return lower.indexOf("lacatruyen") !== -1 ||
+        lower.indexOf("cms.metruyen.com") !== -1 ||
+        html.indexOf("\"storyExists\"") !== -1 ||
+        html.indexOf("\"categories\"") !== -1 ||
+        html.indexOf("\"story_slug\"") !== -1;
+}
+
+function probeLaCaOrigin(origin) {
+    var target = cleanOrigin(origin);
+    if (!target) return { ok: false, origin: "", status: 0 };
+    var res = null;
+    try {
+        res = fetch(target + "/", {
+            headers: {
+                "User-Agent": "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+                "Referer": target + "/"
+            },
+            timeout: 10000
+        });
+    } catch (e) {
+        res = null;
+    }
+    var status = res ? res.status : 0;
+    if (!res || !res.ok) return { ok: false, origin: "", status: status };
+    var html = "";
+    try {
+        html = res.text() || "";
+    } catch (e) {
+        html = "";
+    }
+    if (!isLaCaHtml(html)) return { ok: false, origin: "", status: status };
+    var finalOrigin = cleanOrigin(res.url || target) || target;
+    return { ok: true, origin: finalOrigin, status: status };
+}
+
+function extractLaCaOriginFromHub(hubUrl) {
+    if (!hubUrl) return "";
+    var res = null;
+    try {
+        res = fetch(hubUrl + "/", {
+            headers: {
+                "User-Agent": "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+                "Referer": hubUrl + "/"
+            },
+            timeout: 12000
+        });
+    } catch (e) {
+        res = null;
+    }
+    if (!res || !res.ok) return "";
+    var finalOrig = cleanOrigin(res.url || "");
+    if (finalOrig && finalOrig !== cleanOrigin(hubUrl) && finalOrig.indexOf("lacatruyen") !== -1) {
+        return finalOrig;
+    }
+    var html = "";
+    try {
+        html = res.text() || "";
+    } catch (e) {
+        html = "";
+    }
+    if (!html) return "";
+    try {
+        var doc = Html.parse(html);
+        var linkEl = doc.select("a[href*=lacatruyen]").first();
+        if (linkEl) {
+            var c1 = cleanOrigin(linkEl.attr("href"));
+            if (c1) return c1;
+        }
+        var ogEl = doc.select("meta[property=\"og:url\"]").first();
+        if (ogEl) {
+            var c2 = cleanOrigin(ogEl.attr("content"));
+            if (c2 && c2.indexOf("lacatruyen") !== -1) return c2;
+        }
+    } catch (e) {}
+    var m = html.match(/https?:\/\/(?:www\.)?lacatruyen\.[a-z0-9.-]+/i);
+    return m ? cleanOrigin(m[0]) : "";
+}
+
+function resolveLaCaDomain(force, debugLog) {
+    if (!force && !isDomainTtlExpired()) {
+        return { ok: true, cached: true, baseUrl: BASE_URL, changed: false, message: "Domain: " + BASE_URL };
+    }
+
+    var prevBase = BASE_URL;
+    var resolved = "";
+    var tried = {};
+
+    function tryOrigin(orig) {
+        var c = cleanOrigin(orig);
+        if (!c || tried[c]) return "";
+        tried[c] = true;
+        var p = probeLaCaOrigin(c);
+        if (debugLog) {
+            console.log("Probe " + c + " -> " + (p.ok ? ("OK (" + p.origin + ")") : ("FAIL HTTP " + p.status)));
+        }
+        return p.ok ? p.origin : "";
+    }
+
+    if (HUB_URL) {
+        var hubOrigin = extractLaCaOriginFromHub(HUB_URL);
+        if (hubOrigin) {
+            resolved = tryOrigin(hubOrigin);
+        }
+    }
+
+    if (!resolved) {
+        resolved = tryOrigin(BASE_URL);
+    }
+    if (!resolved && cleanOrigin(DEFAULT_DOMAIN) !== cleanOrigin(BASE_URL)) {
+        resolved = tryOrigin(DEFAULT_DOMAIN);
+    }
+    if (!resolved) {
+        var tlds = ["space", "email", "com", "net", "vn", "me", "xyz", "org", "info", "site", "online", "store", "club", "vip", "pro", "top"];
+        for (var i = 0; i < tlds.length; i++) {
+            resolved = tryOrigin("https://lacatruyen." + tlds[i]);
+            if (resolved) break;
+        }
+    }
+
+    if (!resolved) {
+        return {
+            ok: false,
+            baseUrl: BASE_URL,
+            changed: false,
+            message: "Không tìm thấy domain La Cà Truyện đang hoạt động (đã kiểm tra " + BASE_URL + " và các đuôi miền dự phòng)"
+        };
+    }
+
+    if (!USER_CUSTOM_DOMAIN) {
+        BASE_URL = resolved;
+        writeLS(LS_DOMAIN_KEY, BASE_URL);
+    }
+    writeLS(LS_TS_KEY, String(new Date().getTime()));
+
+    var changed = (BASE_URL !== prevBase);
+    return {
+        ok: true,
+        baseUrl: BASE_URL,
+        changed: changed,
+        message: "Domain: " + BASE_URL + (changed ? " (đã cập nhật mới)" : " (đang hoạt động)")
+    };
 }
 
 function normalizeUrl(url) {
@@ -71,10 +278,31 @@ function getHeaders(isJson) {
 }
 
 function apiGet(path) {
-    var res = fetch(BASE_URL + "/api/" + path, {
-        headers: getHeaders(false),
-        timeout: 30000
-    });
+    if (IS_AUTO_DOMAIN && isDomainTtlExpired()) {
+        resolveLaCaDomain(false);
+    }
+    var res = null;
+    try {
+        res = fetch(BASE_URL + "/api/" + path, {
+            headers: getHeaders(false),
+            timeout: 30000
+        });
+    } catch (e) {
+        res = null;
+    }
+    if ((!res || !res.ok) && IS_AUTO_DOMAIN) {
+        var domRes = resolveLaCaDomain(true);
+        if (domRes.ok) {
+            try {
+                res = fetch(BASE_URL + "/api/" + path, {
+                    headers: getHeaders(false),
+                    timeout: 30000
+                });
+            } catch (e) {
+                res = null;
+            }
+        }
+    }
     if (!res || !res.ok) {
         return { ok: false, error: "HTTP " + (res ? res.status : 0) };
     }
@@ -86,12 +314,36 @@ function apiGet(path) {
 }
 
 function apiPost(path, bodyObj) {
-    var res = fetch(BASE_URL + "/api/" + path, {
-        method: "POST",
-        headers: getHeaders(true),
-        body: JSON.stringify(bodyObj),
-        timeout: 30000
-    });
+    if (IS_AUTO_DOMAIN && isDomainTtlExpired()) {
+        resolveLaCaDomain(false);
+    }
+    var bodyStr = JSON.stringify(bodyObj);
+    var res = null;
+    try {
+        res = fetch(BASE_URL + "/api/" + path, {
+            method: "POST",
+            headers: getHeaders(true),
+            body: bodyStr,
+            timeout: 30000
+        });
+    } catch (e) {
+        res = null;
+    }
+    if ((!res || !res.ok) && IS_AUTO_DOMAIN) {
+        var domRes = resolveLaCaDomain(true);
+        if (domRes.ok) {
+            try {
+                res = fetch(BASE_URL + "/api/" + path, {
+                    method: "POST",
+                    headers: getHeaders(true),
+                    body: bodyStr,
+                    timeout: 30000
+                });
+            } catch (e) {
+                res = null;
+            }
+        }
+    }
     if (!res || !res.ok) {
         return { ok: false, error: "HTTP " + (res ? res.status : 0) };
     }
@@ -103,13 +355,44 @@ function apiPost(path, bodyObj) {
 }
 
 function fetchNextData(url) {
+    if (IS_AUTO_DOMAIN && isDomainTtlExpired()) {
+        resolveLaCaDomain(false);
+    }
     var targetUrl = normalizeUrl(url);
-    var res = fetch(targetUrl, {
-        headers: getHeaders(false),
-        timeout: 30000
-    });
+    var res = null;
+    try {
+        res = fetch(targetUrl, {
+            headers: getHeaders(false),
+            timeout: 30000
+        });
+    } catch (e) {
+        res = null;
+    }
+    if ((!res || !res.ok) && IS_AUTO_DOMAIN) {
+        var domRes = resolveLaCaDomain(true);
+        if (domRes.ok) {
+            targetUrl = normalizeUrl(url);
+            try {
+                res = fetch(targetUrl, {
+                    headers: getHeaders(false),
+                    timeout: 30000
+                });
+            } catch (e) {
+                res = null;
+            }
+        }
+    }
     if (!res || !res.ok) {
         return { ok: false, error: "HTTP " + (res ? res.status : 0) };
+    }
+    if (IS_AUTO_DOMAIN && !USER_CUSTOM_DOMAIN && res.url) {
+        var liveOrigin = cleanOrigin(res.url);
+        if (liveOrigin && liveOrigin !== BASE_URL && liveOrigin.indexOf("lacatruyen") !== -1) {
+            BASE_URL = liveOrigin;
+            writeLS(LS_DOMAIN_KEY, BASE_URL);
+            writeLS(LS_TS_KEY, String(new Date().getTime()));
+            targetUrl = normalizeUrl(targetUrl);
+        }
     }
     var html = res.text();
     if (!html) {
