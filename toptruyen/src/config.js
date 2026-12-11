@@ -7,6 +7,8 @@ var HUB_URL = "";
 var LS_DOMAIN_KEY = "toptruyen_live_domain";
 var LS_TS_KEY = "toptruyen_domain_ts";
 var DOMAIN_TTL_MS = 12 * 3600 * 1000;
+var LS_FAIL_TS_KEY = "toptruyen_domain_fail_ts";
+var DOMAIN_FAIL_COOLDOWN_MS = 10 * 60 * 1000;
 
 function trimText(str) {
     if (str === null || str === undefined) return "";
@@ -99,6 +101,20 @@ function isDomainTtlExpired() {
     var ts = parseInt(readLS(LS_TS_KEY) || "0", 10) || 0;
     if (!ts) return true;
     return (new Date().getTime() - ts) >= DOMAIN_TTL_MS;
+}
+
+function isDomainFailCooldownActive() {
+    var ts = parseInt(readLS(LS_FAIL_TS_KEY) || "0", 10) || 0;
+    if (!ts) return false;
+    return (new Date().getTime() - ts) < DOMAIN_FAIL_COOLDOWN_MS;
+}
+
+function shouldRetryAutoDomain(res) {
+    if (!IS_AUTO_DOMAIN || USER_CUSTOM_DOMAIN) return false;
+    if (!res) return true;
+    var st = res.status || 0;
+    if (st >= 400 && st < 500) return false;
+    return !res.ok;
 }
 
 function isTopTruyenHtml(html) {
@@ -203,7 +219,7 @@ function buildTopTruyenCandidates() {
 }
 
 function resolveTopTruyenDomain(force) {
-    if (!force && !isDomainTtlExpired()) {
+    if (!force && (!isDomainTtlExpired() || isDomainFailCooldownActive())) {
         return { ok: true, cached: true, baseUrl: BASE_URL, changed: false, message: "Domain: " + BASE_URL };
     }
 
@@ -241,6 +257,7 @@ function resolveTopTruyenDomain(force) {
     }
 
     if (!resolved) {
+        writeLS(LS_FAIL_TS_KEY, String(new Date().getTime()));
         return {
             ok: false,
             baseUrl: BASE_URL,
@@ -254,6 +271,7 @@ function resolveTopTruyenDomain(force) {
         writeLS(LS_DOMAIN_KEY, BASE_URL);
     }
     writeLS(LS_TS_KEY, String(new Date().getTime()));
+    writeLS(LS_FAIL_TS_KEY, "0");
 
     var changed = (BASE_URL !== prevBase);
     if (changed) {
@@ -377,15 +395,27 @@ function syncCookieFromRes(res) {
 }
 
 function checkLoggedIn() {
-    var res = fetch(BASE_URL + "/header-login", {
-        headers: getHeaders(BASE_URL + "/"),
-        timeout: 20000
-    });
+    var res = null;
+    try {
+        res = fetch(BASE_URL + "/header-login", {
+            headers: getHeaders(BASE_URL + "/"),
+            timeout: 20000
+        });
+    } catch (e) {
+        res = null;
+    }
     if (!res || !res.ok) return false;
-    var body = res.text() || "";
+    var body = "";
+    try {
+        body = res.text() || "";
+    } catch (e) {
+        body = "";
+    }
     if (!body) return false;
     if (body.indexOf("info-user-login") !== -1) return true;
-    return body.indexOf("btn-login") === -1 && body.indexOf("/login\"") === -1 && body.indexOf("/login'") === -1;
+    var hasLoginLink = body.indexOf("btn-login") !== -1 || body.indexOf("/login\"") !== -1 || body.indexOf("/login'") !== -1;
+    if (hasLoginLink) return false;
+    return body.indexOf("/logout") !== -1 || body.indexOf("btn-logout") !== -1 || body.indexOf("thong-tin-tai-khoan") !== -1;
 }
 
 function loginViaBrowser() {
@@ -454,16 +484,16 @@ function loginViaBrowser() {
 
         var headerOk = checkLoggedIn();
         console.log("[Browser] headerOk=" + headerOk + ", cookies=" + getCookieNames());
-        if (headerOk || !stillOnLogin) {
+        if (headerOk) {
             setLoginCache();
             return {
                 ok: true,
-                message: "Đăng nhập thành công qua WebView (" + USER_EMAIL + ", headerOk=" + headerOk + ")"
+                message: "Đăng nhập thành công qua WebView (" + USER_EMAIL + ")"
             };
         }
 
         clearLoginCache();
-        return { ok: false, message: "Đăng nhập WebView chưa lưu phiên (cookies=" + getCookieNames() + ")" };
+        return { ok: false, message: "Đăng nhập WebView chưa xác nhận được phiên (stillOnLogin=" + stillOnLogin + ", cookies=" + getCookieNames() + ")" };
     } catch (e) {
         try {
             if (browser) browser.close();
@@ -508,8 +538,10 @@ function ensureLogin(force) {
     syncCookieFromRes(pageRes);
 
     if (pageRes.url && pageRes.url.indexOf("/login") === -1) {
-        setLoginCache();
-        return { ok: true, message: "Đã đăng nhập sẵn" };
+        if (checkLoggedIn()) {
+            setLoginCache();
+            return { ok: true, message: "Đã đăng nhập sẵn" };
+        }
     }
 
     var doc = pageRes.html();
@@ -571,7 +603,7 @@ function ensureLogin(force) {
 }
 
 function fetchDoc(url, requireAuth) {
-    if (IS_AUTO_DOMAIN && isDomainTtlExpired()) {
+    if (IS_AUTO_DOMAIN && !USER_CUSTOM_DOMAIN && isDomainTtlExpired() && !isDomainFailCooldownActive()) {
         resolveTopTruyenDomain(false);
     }
 
@@ -590,9 +622,10 @@ function fetchDoc(url, requireAuth) {
         res = null;
     }
 
-    if ((!res || !res.ok) && IS_AUTO_DOMAIN) {
+    if (shouldRetryAutoDomain(res) && !isDomainFailCooldownActive()) {
+        var prevBase = BASE_URL;
         var domRes = resolveTopTruyenDomain(true);
-        if (domRes.ok) {
+        if (domRes.ok && domRes.changed && BASE_URL !== prevBase) {
             targetUrl = normalizeUrl(url);
             try {
                 res = fetch(targetUrl, {

@@ -12,26 +12,64 @@ function parsePlayerData(html) {
 
 function verifyStreamUrl(streamUrl, referer) {
     if (!streamUrl) return false;
-    var res = fetch(streamUrl, {
-        headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            "Referer": referer || (API_ORIGIN + "/")
-        },
-        timeout: 12000
-    });
-    if (!res || !res.ok) return false;
+    var headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Referer": referer || (API_ORIGIN + "/")
+    };
+
     if (streamUrl.indexOf(".m3u8") !== -1) {
+        var res = null;
+        try {
+            res = fetch(streamUrl, {
+                headers: headers,
+                timeout: 12000
+            });
+        } catch (e) {
+            res = null;
+        }
+        if (!res || !res.ok) return false;
         var body = res.text() || "";
         return body.indexOf("#EXTM3U") !== -1;
     }
-    return true;
+
+    var headRes = null;
+    try {
+        headRes = fetch(streamUrl, {
+            method: "HEAD",
+            headers: headers,
+            timeout: 12000
+        });
+    } catch (e) {
+        headRes = null;
+    }
+    if (headRes && headRes.ok) return true;
+
+    if (!headRes || headRes.status === 405 || headRes.status === 403 || headRes.status === 501) {
+        var rangeRes = null;
+        try {
+            rangeRes = fetch(streamUrl, {
+                headers: Object.assign({}, headers, { "Range": "bytes=0-0" }),
+                timeout: 12000
+            });
+        } catch (e) {
+            rangeRes = null;
+        }
+        return !!(rangeRes && (rangeRes.ok || rangeRes.status === 206));
+    }
+
+    return false;
 }
 
 function execute(data) {
+    if (IS_AUTO_DOMAIN && isDomainTtlExpired()) {
+        resolveDomainFromHub(false);
+    }
+
     var epId = "";
     var pageUrl = BASE_URL + "/";
+    var payload = null;
     try {
-        var payload = JSON.parse(data);
+        payload = JSON.parse(data);
         epId = payload && payload.epId ? String(payload.epId) : "";
         if (payload && payload.pageUrl) pageUrl = normalizeUrl(payload.pageUrl);
     } catch (e) {
@@ -43,10 +81,32 @@ function execute(data) {
     }
 
     var embedUrl = API_ORIGIN + "/embed/" + encodeURIComponent(epId);
-    var res = fetch(embedUrl, {
-        headers: getHeaders(BASE_URL + "/"),
-        timeout: 20000
-    });
+    var res = null;
+    try {
+        res = fetch(embedUrl, {
+            headers: getHeaders(BASE_URL + "/"),
+            timeout: 20000
+        });
+    } catch (e) {
+        res = null;
+    }
+    if ((!res || !res.ok) && IS_AUTO_DOMAIN) {
+        var prevApi = API_ORIGIN;
+        var prevBase = BASE_URL;
+        var sync = resolveDomainFromHub(true);
+        if (sync.ok && (API_ORIGIN !== prevApi || BASE_URL !== prevBase)) {
+            pageUrl = (payload && payload.pageUrl) ? normalizeUrl(payload.pageUrl) : (BASE_URL + "/");
+            embedUrl = API_ORIGIN + "/embed/" + encodeURIComponent(epId);
+            try {
+                res = fetch(embedUrl, {
+                    headers: getHeaders(BASE_URL + "/"),
+                    timeout: 20000
+                });
+            } catch (e) {
+                res = null;
+            }
+        }
+    }
     if (!res || !res.ok) {
         return Response.error("HTTP " + (res ? res.status : 0));
     }

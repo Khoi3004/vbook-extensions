@@ -175,10 +175,15 @@ function resolveDomainFromHub(force) {
     var prevApi = API_ORIGIN;
     var resolvedOrigin = "";
 
-    var hubRes = fetch(HUB_URL + "/", {
-        headers: getHeaders(HUB_URL + "/"),
-        timeout: 15000
-    });
+    var hubRes = null;
+    try {
+        hubRes = fetch(HUB_URL + "/", {
+            headers: getHeaders(HUB_URL + "/"),
+            timeout: 15000
+        });
+    } catch (e) {
+        hubRes = null;
+    }
     if (hubRes && hubRes.ok) {
         var html = hubRes.text() || "";
         var rawHref = "";
@@ -204,10 +209,15 @@ function resolveDomainFromHub(force) {
     }
 
     if (resolvedOrigin) {
-        var probeRes = fetch(resolvedOrigin + "/live-domain.json", {
-            headers: getHeaders(resolvedOrigin + "/"),
-            timeout: 10000
-        });
+        var probeRes = null;
+        try {
+            probeRes = fetch(resolvedOrigin + "/live-domain.json", {
+                headers: getHeaders(resolvedOrigin + "/"),
+                timeout: 10000
+            });
+        } catch (e) {
+            probeRes = null;
+        }
         if (probeRes && probeRes.ok && probeRes.url) {
             var finalOrig = cleanOrigin(probeRes.url);
             if (finalOrig) resolvedOrigin = finalOrig;
@@ -218,24 +228,33 @@ function resolveDomainFromHub(force) {
     }
 
     // Verify API_ORIGIN health; re-discover from site chunks only if current API_ORIGIN fails
-    var testRes = fetch(API_ORIGIN + "/api/v1/menus", {
-        headers: getHeaders(BASE_URL + "/"),
-        timeout: 10000
-    });
-    if (!testRes || !testRes.ok) {
+    var apiOk = false;
+    var testRes = null;
+    try {
+        testRes = fetch(API_ORIGIN + "/api/v1/menus", {
+            headers: getHeaders(BASE_URL + "/"),
+            timeout: 10000
+        });
+    } catch (e) {
+        testRes = null;
+    }
+    if (testRes && testRes.ok) {
+        apiOk = true;
+    } else {
         var discoveredApi = discoverApiFromSite(BASE_URL);
         if (discoveredApi) {
             API_ORIGIN = discoveredApi;
+            apiOk = true;
         }
+    }
+
+    if (!resolvedOrigin && !apiOk) {
+        return { ok: false, baseUrl: BASE_URL, apiOrigin: API_ORIGIN, message: "Không kết nối được " + HUB_URL + " và API hiện tại" };
     }
 
     writeLS(LS_DOMAIN_KEY, BASE_URL);
     writeLS(LS_API_KEY, API_ORIGIN);
     writeLS(LS_TS_KEY, String(new Date().getTime()));
-
-    if (!resolvedOrigin && (!testRes || !testRes.ok)) {
-        return { ok: false, baseUrl: BASE_URL, apiOrigin: API_ORIGIN, message: "Không kết nối được " + HUB_URL + " và API hiện tại" };
-    }
 
     return {
         ok: true,

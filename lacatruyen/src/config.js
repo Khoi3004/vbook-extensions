@@ -7,6 +7,8 @@ var HUB_URL = "";
 var LS_DOMAIN_KEY = "lacatruyen_live_domain";
 var LS_TS_KEY = "lacatruyen_domain_ts";
 var DOMAIN_TTL_MS = 12 * 3600 * 1000;
+var LS_FAIL_TS_KEY = "lacatruyen_domain_fail_ts";
+var DOMAIN_FAIL_COOLDOWN_MS = 10 * 60 * 1000;
 
 function trimText(str) {
     if (str === null || str === undefined) return "";
@@ -86,6 +88,20 @@ function isDomainTtlExpired() {
     var ts = parseInt(readLS(LS_TS_KEY) || "0", 10) || 0;
     if (!ts) return true;
     return (new Date().getTime() - ts) >= DOMAIN_TTL_MS;
+}
+
+function isDomainFailCooldownActive() {
+    var ts = parseInt(readLS(LS_FAIL_TS_KEY) || "0", 10) || 0;
+    if (!ts) return false;
+    return (new Date().getTime() - ts) < DOMAIN_FAIL_COOLDOWN_MS;
+}
+
+function shouldRetryAutoDomain(res) {
+    if (!IS_AUTO_DOMAIN || USER_CUSTOM_DOMAIN) return false;
+    if (!res) return true;
+    var st = res.status || 0;
+    if (st >= 400 && st < 500) return false;
+    return !res.ok;
 }
 
 function isLaCaHtml(html) {
@@ -170,7 +186,7 @@ function extractLaCaOriginFromHub(hubUrl) {
 }
 
 function resolveLaCaDomain(force, debugLog) {
-    if (!force && !isDomainTtlExpired()) {
+    if (!force && (!isDomainTtlExpired() || isDomainFailCooldownActive())) {
         return { ok: true, cached: true, baseUrl: BASE_URL, changed: false, message: "Domain: " + BASE_URL };
     }
 
@@ -211,6 +227,7 @@ function resolveLaCaDomain(force, debugLog) {
     }
 
     if (!resolved) {
+        writeLS(LS_FAIL_TS_KEY, String(new Date().getTime()));
         return {
             ok: false,
             baseUrl: BASE_URL,
@@ -224,6 +241,7 @@ function resolveLaCaDomain(force, debugLog) {
         writeLS(LS_DOMAIN_KEY, BASE_URL);
     }
     writeLS(LS_TS_KEY, String(new Date().getTime()));
+    writeLS(LS_FAIL_TS_KEY, "0");
 
     var changed = (BASE_URL !== prevBase);
     return {
@@ -278,7 +296,7 @@ function getHeaders(isJson) {
 }
 
 function apiGet(path) {
-    if (IS_AUTO_DOMAIN && isDomainTtlExpired()) {
+    if (IS_AUTO_DOMAIN && !USER_CUSTOM_DOMAIN && isDomainTtlExpired() && !isDomainFailCooldownActive()) {
         resolveLaCaDomain(false);
     }
     var res = null;
@@ -290,9 +308,10 @@ function apiGet(path) {
     } catch (e) {
         res = null;
     }
-    if ((!res || !res.ok) && IS_AUTO_DOMAIN) {
+    if (shouldRetryAutoDomain(res) && !isDomainFailCooldownActive()) {
+        var prevBase = BASE_URL;
         var domRes = resolveLaCaDomain(true);
-        if (domRes.ok) {
+        if (domRes.ok && domRes.changed && BASE_URL !== prevBase) {
             try {
                 res = fetch(BASE_URL + "/api/" + path, {
                     headers: getHeaders(false),
@@ -314,7 +333,7 @@ function apiGet(path) {
 }
 
 function apiPost(path, bodyObj) {
-    if (IS_AUTO_DOMAIN && isDomainTtlExpired()) {
+    if (IS_AUTO_DOMAIN && !USER_CUSTOM_DOMAIN && isDomainTtlExpired() && !isDomainFailCooldownActive()) {
         resolveLaCaDomain(false);
     }
     var bodyStr = JSON.stringify(bodyObj);
@@ -329,9 +348,10 @@ function apiPost(path, bodyObj) {
     } catch (e) {
         res = null;
     }
-    if ((!res || !res.ok) && IS_AUTO_DOMAIN) {
+    if (shouldRetryAutoDomain(res) && !isDomainFailCooldownActive()) {
+        var prevBase = BASE_URL;
         var domRes = resolveLaCaDomain(true);
-        if (domRes.ok) {
+        if (domRes.ok && domRes.changed && BASE_URL !== prevBase) {
             try {
                 res = fetch(BASE_URL + "/api/" + path, {
                     method: "POST",
@@ -355,7 +375,7 @@ function apiPost(path, bodyObj) {
 }
 
 function fetchNextData(url) {
-    if (IS_AUTO_DOMAIN && isDomainTtlExpired()) {
+    if (IS_AUTO_DOMAIN && !USER_CUSTOM_DOMAIN && isDomainTtlExpired() && !isDomainFailCooldownActive()) {
         resolveLaCaDomain(false);
     }
     var targetUrl = normalizeUrl(url);
@@ -368,9 +388,10 @@ function fetchNextData(url) {
     } catch (e) {
         res = null;
     }
-    if ((!res || !res.ok) && IS_AUTO_DOMAIN) {
+    if (shouldRetryAutoDomain(res) && !isDomainFailCooldownActive()) {
+        var prevBase = BASE_URL;
         var domRes = resolveLaCaDomain(true);
-        if (domRes.ok) {
+        if (domRes.ok && domRes.changed && BASE_URL !== prevBase) {
             targetUrl = normalizeUrl(url);
             try {
                 res = fetch(targetUrl, {
